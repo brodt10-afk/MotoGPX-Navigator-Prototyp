@@ -1,0 +1,1133 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>MotoGPX Navigator – MapLibre Edition</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Google Font: Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+  <!-- MapLibre GL JS (Vektorkarten, GPU-Drehung, aufrechte Beschriftungen) -->
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+
+  <style>
+    body {
+      font-family: 'Inter', sans-serif;
+      overscroll-behavior: none;
+    }
+
+    /* Vollbild-Karten-Container */
+    #map {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      background-color: #e2e8f0;
+    }
+
+    /* Dezente Attribution unten rechts */
+    .maplibregl-ctrl-attrib {
+      font-size: 10px !important;
+      opacity: 0.75;
+      border-radius: 8px 0 0 0 !important;
+    }
+
+    /* GPS-Positions-Marker mit Richtungspfeil und Puls */
+    .moto-marker {
+      position: relative;
+      width: 44px;
+      height: 44px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+    }
+
+    .moto-pulse {
+      position: absolute;
+      width: 44px;
+      height: 44px;
+      border-radius: 9999px;
+      background: rgba(37, 99, 235, 0.28);
+      animation: pulseRing 2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+    }
+
+    @keyframes pulseRing {
+      0% { transform: scale(0.6); opacity: 0.9; }
+      100% { transform: scale(1.65); opacity: 0; }
+    }
+
+    /* Schlanke Scrollbar für die GPX-Liste */
+    .gpx-scroll::-webkit-scrollbar {
+      width: 5px;
+    }
+    .gpx-scroll::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.45);
+      border-radius: 9999px;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-900 overflow-hidden select-none">
+
+  <!-- Vollbild-Karte -->
+  <div id="map"></div>
+
+  <!-- Fallback-Hinweis, falls eine iFrame-Sandbox MapLibre-Worker blockiert -->
+  <div id="sandbox-notice" class="hidden fixed inset-0 z-40 bg-slate-900/90 backdrop-blur-md flex items-center justify-center p-6">
+    <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-3 text-center">
+      <div class="w-12 h-12 mx-auto rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center">
+        <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+        </svg>
+      </div>
+      <h2 class="text-base font-bold text-slate-900">Vorschau-Sandbox blockiert MapLibre-Worker</h2>
+      <p id="sandbox-notice-detail" class="text-xs text-slate-600 leading-relaxed">
+        Diese Editor-Vorschau blockiert aus Sicherheitsgründen Web-Worker von MapLibre GL JS. Wenn du diese Datei als <strong>index.html</strong> speicherst und über <strong>GitHub Pages</strong> oder einen Webserver auf dem Handy öffnest, läuft MapLibre sofort flüssig mit Vektorkarten.
+      </p>
+    </div>
+  </div>
+
+  <!-- Oben links: Geschwindigkeits- & GPS-Status-HUD -->
+  <div class="fixed top-3 left-3 z-20 flex items-center gap-2 pointer-events-none">
+    <!-- Tempo-Anzeige -->
+    <div class="pointer-events-auto bg-slate-900/90 backdrop-blur-md text-white px-3.5 py-2 rounded-2xl shadow-lg border border-white/10 flex items-baseline gap-1.5">
+      <span id="speed-value" class="text-2xl font-bold tabular-nums tracking-tight">0</span>
+      <span class="text-xs font-medium text-slate-400">km/h</span>
+    </div>
+
+    <!-- GPS / Modus-Status -->
+    <div id="status-pill" class="pointer-events-auto bg-white/95 backdrop-blur-md text-slate-800 px-3 py-2 rounded-2xl shadow-lg border border-slate-200/80 flex items-center gap-2 text-xs font-medium">
+      <span id="status-dot" class="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
+      <span id="status-text">GPS bereit</span>
+    </div>
+  </div>
+
+  <!-- Oben rechts: Karten-Steuerung inkl. + / - Zoom -->
+  <div class="fixed top-3 right-3 z-20 flex flex-col gap-2">
+    <!-- Ausrichtung: Fahrtrichtung (Track-Up) vs. Nord -->
+    <button id="btn-orientation" title="Ausrichtung umschalten (Fahrtrichtung / Nord)"
+      class="w-11 h-11 rounded-2xl bg-blue-600 text-white shadow-lg border border-blue-500 flex items-center justify-center hover:bg-blue-700 active:scale-95 transition">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l7.5 17.5-7.5-4-7.5 4L12 3z" />
+      </svg>
+    </button>
+
+    <!-- Auf aktuelle Position zentrieren -->
+    <button id="btn-follow" title="Auf Position zentrieren"
+      class="w-11 h-11 rounded-2xl bg-slate-900 text-white shadow-lg border border-slate-700 flex items-center justify-center hover:bg-slate-800 active:scale-95 transition">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="3" />
+        <path stroke-linecap="round" d="M12 2v3m0 14v3M2 12h3m14 0h3" />
+      </svg>
+    </button>
+
+    <!-- Zoom-Gruppe: + und - Tasten -->
+    <div class="flex flex-col rounded-2xl bg-white/95 shadow-lg border border-slate-200 overflow-hidden">
+      <button id="btn-zoom-in" title="Hineinzoomen (+)" aria-label="Hineinzoomen"
+        class="w-11 h-11 text-slate-800 flex items-center justify-center hover:bg-slate-100 active:bg-slate-200 transition border-b border-slate-200/80">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14m-7-7h14" />
+        </svg>
+      </button>
+      <button id="btn-zoom-out" title="Herauszoomen (-)" aria-label="Herauszoomen"
+        class="w-11 h-11 text-slate-800 flex items-center justify-center hover:bg-slate-100 active:bg-slate-200 transition">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14" />
+        </svg>
+      </button>
+    </div>
+
+    <!-- Kartenstil wechseln (Vektorkarten von OpenFreeMap + OSM) -->
+    <button id="btn-style" title="Kartenstil wechseln"
+      class="w-11 h-11 rounded-2xl bg-white/95 text-slate-800 shadow-lg border border-slate-200 flex items-center justify-center hover:bg-slate-50 active:scale-95 transition">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" />
+      </svg>
+    </button>
+
+    <!-- Display anlassen (Wake Lock) -->
+    <button id="btn-wakelock" title="Display anlassen (Wake Lock)"
+      class="w-11 h-11 rounded-2xl bg-white/95 text-slate-700 shadow-lg border border-slate-200 flex items-center justify-center hover:bg-slate-50 active:scale-95 transition">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
+      </svg>
+    </button>
+  </div>
+
+  <!-- Unten links: Einklappbares GPX-Verwaltungs-Panel -->
+  <div class="fixed bottom-4 left-3 right-3 z-20 flex flex-col items-start gap-2.5 pointer-events-none max-w-md">
+    <div id="gpx-panel" class="pointer-events-auto w-full bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl border border-slate-200/90 overflow-hidden transition-all duration-200">
+      <!-- Panel-Kopf -->
+      <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <span class="font-semibold text-sm text-slate-800">GPX-Routen</span>
+          <span id="track-count" class="text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">0</span>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <!-- Versteckter Mehrfach-Datei-Upload für GPX -->
+          <input id="gpx-input" type="file" accept=".gpx,application/gpx+xml,text/xml" multiple class="hidden" />
+          <button id="btn-upload-gpx" class="px-2.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 active:scale-95 transition flex items-center gap-1.5">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
+            </svg>
+            GPX laden
+          </button>
+          <button id="btn-collapse-panel" title="Panel einklappen" class="p-1.5 rounded-xl text-slate-500 hover:bg-slate-100 transition">
+            <svg id="chevron-icon" class="w-4 h-4 transition-transform" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Panel-Inhalt -->
+      <div id="gpx-panel-body" class="p-3 space-y-2.5">
+        <!-- Geladene Tracks -->
+        <div id="track-list" class="max-h-44 overflow-y-auto gpx-scroll space-y-1.5">
+          <div class="text-center py-4 px-2 text-xs text-slate-500">
+            Noch keine GPX-Dateien geladen.<br />
+            Lade eine oder mehrere <span class="font-medium text-slate-700">.gpx</span>-Dateien oder teste direkt mit den Demo-Touren.
+          </div>
+        </div>
+
+        <!-- Schnelltest & Fahr-Simulation -->
+        <div class="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
+          <button id="btn-load-demo" class="flex-1 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-medium transition active:scale-95">
+            Demo-GPX laden (2 Touren)
+          </button>
+          <button id="btn-simulate" class="flex-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium transition active:scale-95 flex items-center justify-center gap-1.5">
+            <svg id="sim-icon" class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20">
+              <path d="M6.3 2.841A1.5 1.5 0 004 4.11V15.89a1.5 1.5 0 002.3 1.269l9.344-5.89a1.5 1.5 0 000-2.538L6.3 2.84z" />
+            </svg>
+            <span id="sim-label">Fahrt simulieren</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast-Meldungen -->
+  <div id="toast-container" class="fixed top-16 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 pointer-events-none w-max max-w-[90vw]"></div>
+
+  <script>
+    /**
+     * MotoGPX Navigator – MapLibre GL JS Edition
+     * - GPU-beschleunigte Vektorkarten (OpenFreeMap, 100 % ohne API-Key)
+     * - Automatische Drehung in Fahrtrichtung (Track-Up) mit aufrechten Ortsnamen
+     * - Schwellenwert >= 7 km/h gegen GPS-Zittern im Stand / an der Ampel
+     * - Mehrfach-GPX-Import mit Kontrastfarben, weißer Umrandung & Ein-/Ausblenden
+     * - Dedizierte + und - Zoom-Tasten
+     * - Screen Wake Lock API (Display anlassen)
+     */
+
+    // =========================================================================
+    // 1. KONSTANTEN & APP-ZUSTAND (STATE)
+    // =========================================================================
+
+    const TRACK_COLORS = [
+      '#E11D48', // Kräftiges Magenta/Rot
+      '#2563EB', // Leuchtendes Blau
+      '#EA580C', // Signal-Orange
+      '#059669', // Smaragd-Grün
+      '#7C3AED', // Violett
+      '#0891B2', // Cyan
+      '#D97706'  // Bernstein
+    ];
+
+    const HEADING_SPEED_THRESHOLD_KMH = 7;
+
+    // API-Key-freie Kartenstile (3x OpenFreeMap Vektor + 1x OSM Raster)
+    const MAP_STYLES = [
+      {
+        name: 'Ruhig (Positron Vektor)',
+        style: 'https://tiles.openfreemap.org/styles/positron'
+      },
+      {
+        name: 'Detailreich (Liberty Vektor)',
+        style: 'https://tiles.openfreemap.org/styles/liberty'
+      },
+      {
+        name: 'Kontrast (Bright Vektor)',
+        style: 'https://tiles.openfreemap.org/styles/bright'
+      },
+      {
+        name: 'Klassisch (OSM Raster)',
+        style: {
+          version: 8,
+          sources: {
+            'osm-raster': {
+              type: 'raster',
+              tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+              tileSize: 256,
+              attribution: '&copy; OpenStreetMap-Mitwirkende'
+            }
+          },
+          layers: [
+            {
+              id: 'osm-raster-layer',
+              type: 'raster',
+              source: 'osm-raster'
+            }
+          ]
+        }
+      }
+    ];
+
+    const state = {
+      tracks: [],
+      colorIndex: 0,
+      isTrackUp: true,
+      isFollowing: true,
+      lastPosition: null,
+      lastValidHeading: 0,
+      gpsWatchId: null,
+      isSimulating: false,
+      simTrackCoords: null,
+      simSegmentIndex: 0,
+      simProgress: 0,
+      simTimer: null,
+      wakeLock: null,
+      currentStyleIndex: 0,
+      panelCollapsed: false,
+      mapReady: false
+    };
+
+    // =========================================================================
+    // 2. UI-HILFSFUNKTIONEN (STATUS & TOAST-MELDUNGEN)
+    // =========================================================================
+
+    function updateStatus(text, dotClass) {
+      const textEl = document.getElementById('status-text');
+      const dotEl = document.getElementById('status-dot');
+      if (textEl) textEl.textContent = text;
+      if (dotEl) dotEl.className = `w-2.5 h-2.5 rounded-full ${dotClass}`;
+    }
+
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toast-container');
+      if (!container) return;
+
+      const styles = {
+        info: 'bg-slate-900/95 text-white border-slate-700',
+        success: 'bg-emerald-600/95 text-white border-emerald-500',
+        warn: 'bg-amber-500/95 text-slate-950 border-amber-400'
+      };
+
+      const toast = document.createElement('div');
+      toast.className = `px-4 py-2 rounded-2xl text-xs font-medium shadow-xl border backdrop-blur-md transition-all duration-300 opacity-0 translate-y-1 ${styles[type] || styles.info}`;
+      toast.textContent = message;
+      container.appendChild(toast);
+
+      requestAnimationFrame(() => {
+        toast.classList.remove('opacity-0', 'translate-y-1');
+      });
+
+      setTimeout(() => {
+        toast.classList.add('opacity-0', '-translate-y-1');
+        setTimeout(() => toast.remove(), 300);
+      }, 2800);
+    }
+
+    // =========================================================================
+    // 3. KARTEN-INITIALISIERUNG (MapLibre GL JS)
+    // =========================================================================
+
+    let map = null;
+    let userMarker = null;
+
+    function initMap() {
+      try {
+        map = new maplibregl.Map({
+          container: 'map',
+          style: MAP_STYLES[0].style,
+          center: [8.21, 48.58], // Schwarzwald B500
+          zoom: 12.2,
+          pitch: 0,
+          bearing: 0,
+          attributionControl: true,
+          maxPitch: 60
+        });
+      } catch (err) {
+        document.getElementById('sandbox-notice').classList.remove('hidden');
+        return;
+      }
+
+      // Positions-Marker (Richtungspfeil + Puls), dreht synchron mit der Karte
+      const markerEl = document.createElement('div');
+      markerEl.className = 'moto-marker';
+      markerEl.innerHTML = `
+        <div class="moto-pulse"></div>
+        <svg width="32" height="32" viewBox="0 0 32 32" style="filter: drop-shadow(0 2px 5px rgba(0,0,0,0.4));">
+          <circle cx="16" cy="16" r="13" fill="#2563EB" stroke="#FFFFFF" stroke-width="3"/>
+          <path d="M16 7L22 21L16 17.8L10 21L16 7Z" fill="#FFFFFF"/>
+        </svg>
+      `;
+
+      userMarker = new maplibregl.Marker({
+        element: markerEl,
+        rotationAlignment: 'map',
+        pitchAlignment: 'map'
+      });
+
+      // Bei jedem Laden / Stilwechsel alle GPX-Tracks erneut zeichnen
+      map.on('style.load', () => {
+        state.mapReady = true;
+        reapplyAllTracksToMap();
+      });
+
+      // Manuelles Verschieben der Karte pausiert den Follow-Modus
+      map.on('dragstart', () => {
+        if (state.isFollowing) {
+          state.isFollowing = false;
+          syncControlButtons();
+        }
+      });
+
+      map.on('error', e => {
+        if (e && e.error && String(e.error).includes('SecurityError')) {
+          document.getElementById('sandbox-notice').classList.remove('hidden');
+        }
+      });
+    }
+
+    // =========================================================================
+    // 4. GEO-MATHEMATIK (Haversine & Bearing)
+    // =========================================================================
+
+    function toRad(deg) {
+      return (deg * Math.PI) / 180;
+    }
+
+    function toDeg(rad) {
+      return (rad * 180) / Math.PI;
+    }
+
+    function haversineMeters(lat1, lon1, lat2, lon2) {
+      const R = 6371000;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function calculateBearing(lat1, lon1, lat2, lon2) {
+      const y = Math.sin(toRad(lon2 - lon1)) * Math.cos(toRad(lat2));
+      const x =
+        Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
+        Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(toRad(lon2 - lon1));
+      return (toDeg(Math.atan2(y, x)) + 360) % 360;
+    }
+
+    // =========================================================================
+    // 5. GPX-PARSER & MEHRFACH-TRACK-VERWALTUNG (GeoJSON-Layer in MapLibre)
+    // =========================================================================
+
+    function parseGPX(xmlString, fallbackName) {
+      const parser = new DOMParser();
+      const xml = parser.parseFromString(xmlString, 'application/xml');
+
+      if (xml.querySelector('parsererror')) {
+        throw new Error('Ungültige GPX/XML-Datei');
+      }
+
+      const segments = [];
+      const allCoords = [];
+      let totalMeters = 0;
+
+      const gpxNameEl = xml.querySelector('trk > name, rte > name, metadata > name');
+      const name = (gpxNameEl && gpxNameEl.textContent.trim()) || fallbackName.replace(/\.gpx$/i, '');
+
+      // 1. Track-Segmente (<trkseg>) auslesen
+      const trksegs = xml.querySelectorAll('trkseg');
+      trksegs.forEach(seg => {
+        const pts = seg.querySelectorAll('trkpt');
+        const coords = [];
+        pts.forEach(pt => {
+          const lat = parseFloat(pt.getAttribute('lat'));
+          const lon = parseFloat(pt.getAttribute('lon'));
+          if (!isNaN(lat) && !isNaN(lon)) {
+            if (coords.length > 0) {
+              const prev = coords[coords.length - 1];
+              totalMeters += haversineMeters(prev[1], prev[0], lat, lon);
+            }
+            coords.push([lon, lat]);
+            allCoords.push([lon, lat]);
+          }
+        });
+        if (coords.length >= 2) segments.push(coords);
+      });
+
+      // 2. Falls keine Tracks enthalten sind, Routen (<rte>) auslesen
+      if (segments.length === 0) {
+        const rtes = xml.querySelectorAll('rte');
+        rtes.forEach(rte => {
+          const pts = rte.querySelectorAll('rtept');
+          const coords = [];
+          pts.forEach(pt => {
+            const lat = parseFloat(pt.getAttribute('lat'));
+            const lon = parseFloat(pt.getAttribute('lon'));
+            if (!isNaN(lat) && !isNaN(lon)) {
+              if (coords.length > 0) {
+                const prev = coords[coords.length - 1];
+                totalMeters += haversineMeters(prev[1], prev[0], lat, lon);
+              }
+              coords.push([lon, lat]);
+              allCoords.push([lon, lat]);
+            }
+          });
+          if (coords.length >= 2) segments.push(coords);
+        });
+      }
+
+      if (segments.length === 0) {
+        throw new Error('Keine Track- oder Routenpunkte in der GPX-Datei gefunden.');
+      }
+
+      const geojson = {
+        type: 'FeatureCollection',
+        features: segments.map(seg => ({
+          type: 'Feature',
+          properties: { name },
+          geometry: {
+            type: 'LineString',
+            coordinates: seg
+          }
+        }))
+      };
+
+      return {
+        name,
+        geojson,
+        coords: allCoords,
+        distanceKm: (totalMeters / 1000).toFixed(1)
+      };
+    }
+
+    function addTrackLayersToMap(track) {
+      if (!map || !map.isStyleLoaded()) return;
+
+      const sourceId = `gpx-src-${track.id}`;
+      const casingId = `gpx-casing-${track.id}`;
+      const lineId = `gpx-line-${track.id}`;
+
+      if (!map.getSource(sourceId)) {
+        map.addSource(sourceId, {
+          type: 'geojson',
+          data: track.geojson
+        });
+      }
+
+      const visibility = track.visible ? 'visible' : 'none';
+
+      // Weiße Kontur für klare Sichtbarkeit bei direkter Sonne
+      if (!map.getLayer(casingId)) {
+        map.addLayer({
+          id: casingId,
+          type: 'line',
+          source: sourceId,
+          layout: {
+            'line-join': 'round',
+            'line-cap': 'round',
+            visibility
+          },
+          paint: {
+            'line-color': 'rgba(255, 255, 255, 0.92)',
+            'line-width': 7.5
+          }
+        });
+      }
+
+      // Normal dicke, kräftig farbige GPX-Linie
+      if (!map.getLayer(lineId)) {
+        map.addLayer({
+          id: lineId,
+          type: 'line',
+          source: sourceId,
+          layout: {
+            'line-join': 'round',
+            'line-cap': 'round',
+            visibility
+          },
+          paint: {
+            'line-color': track.color,
+            'line-width': 4.2
+          }
+        });
+      }
+    }
+
+    function reapplyAllTracksToMap() {
+      state.tracks.forEach(track => addTrackLayersToMap(track));
+    }
+
+    function addParsedTrack(parsed) {
+      const color = TRACK_COLORS[state.colorIndex % TRACK_COLORS.length];
+      state.colorIndex += 1;
+
+      const track = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: parsed.name,
+        color,
+        visible: true,
+        coords: parsed.coords,
+        geojson: parsed.geojson,
+        distanceKm: parsed.distanceKm
+      };
+
+      state.tracks.push(track);
+      addTrackLayersToMap(track);
+      renderTrackList();
+      return track;
+    }
+
+    function toggleTrackVisibility(trackId) {
+      const track = state.tracks.find(t => t.id === trackId);
+      if (!track) return;
+      track.visible = !track.visible;
+
+      if (map && map.isStyleLoaded()) {
+        const vis = track.visible ? 'visible' : 'none';
+        const casingId = `gpx-casing-${track.id}`;
+        const lineId = `gpx-line-${track.id}`;
+        if (map.getLayer(casingId)) map.setLayoutProperty(casingId, 'visibility', vis);
+        if (map.getLayer(lineId)) map.setLayoutProperty(lineId, 'visibility', vis);
+      }
+
+      renderTrackList();
+    }
+
+    function deleteTrack(trackId) {
+      if (map && map.isStyleLoaded()) {
+        const sourceId = `gpx-src-${trackId}`;
+        const casingId = `gpx-casing-${trackId}`;
+        const lineId = `gpx-line-${trackId}`;
+        if (map.getLayer(lineId)) map.removeLayer(lineId);
+        if (map.getLayer(casingId)) map.removeLayer(casingId);
+        if (map.getSource(sourceId)) map.removeSource(sourceId);
+      }
+      state.tracks = state.tracks.filter(t => t.id !== trackId);
+      renderTrackList();
+    }
+
+    function fitMapToTracks(tracksToFit) {
+      if (!map) return;
+      const bounds = new maplibregl.LngLatBounds();
+      let hasPoints = false;
+
+      tracksToFit.forEach(t => {
+        if (!t.visible) return;
+        t.coords.forEach(c => {
+          bounds.extend(c);
+          hasPoints = true;
+        });
+      });
+
+      if (hasPoints) {
+        state.isFollowing = false;
+        syncControlButtons();
+        map.fitBounds(bounds, {
+          padding: { top: 80, right: 64, bottom: 260, left: 40 },
+          bearing: 0,
+          pitch: 0,
+          duration: 700,
+          maxZoom: 16
+        });
+      }
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+    }
+
+    function renderTrackList() {
+      const listEl = document.getElementById('track-list');
+      const countEl = document.getElementById('track-count');
+      countEl.textContent = state.tracks.length;
+
+      if (state.tracks.length === 0) {
+        listEl.innerHTML = `
+          <div class="text-center py-4 px-2 text-xs text-slate-500">
+            Noch keine GPX-Dateien geladen.<br />
+            Lade eine oder mehrere <span class="font-medium text-slate-700">.gpx</span>-Dateien oder teste direkt mit den Demo-Touren.
+          </div>
+        `;
+        return;
+      }
+
+      listEl.innerHTML = '';
+      state.tracks.forEach(track => {
+        const row = document.createElement('div');
+        row.className = `flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border transition ${
+          track.visible ? 'bg-slate-50/90 border-slate-200/80' : 'bg-slate-50/40 border-slate-100 opacity-60'
+        }`;
+
+        row.innerHTML = `
+          <button class="flex items-center gap-2.5 min-w-0 flex-1 text-left" data-action="zoom" data-id="${track.id}">
+            <span class="w-3.5 h-3.5 rounded-full shrink-0 shadow-sm ring-2 ring-white" style="background:${track.color}"></span>
+            <div class="min-w-0">
+              <div class="text-xs font-semibold text-slate-800 truncate">${escapeHtml(track.name)}</div>
+              <div class="text-[11px] text-slate-500">${track.distanceKm} km</div>
+            </div>
+          </button>
+          <div class="flex items-center gap-1 shrink-0">
+            <button data-action="toggle" data-id="${track.id}" title="Ein-/Ausblenden"
+              class="p-1.5 rounded-lg text-slate-600 hover:bg-slate-200/70 transition">
+              ${
+                track.visible
+                  ? `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>`
+                  : `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21"/></svg>`
+              }
+            </button>
+            <button data-action="delete" data-id="${track.id}" title="Entfernen"
+              class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+              </svg>
+            </button>
+          </div>
+        `;
+        listEl.appendChild(row);
+      });
+    }
+
+    document.getElementById('track-list').addEventListener('click', e => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      const id = btn.dataset.id;
+
+      if (action === 'toggle') toggleTrackVisibility(id);
+      else if (action === 'delete') deleteTrack(id);
+      else if (action === 'zoom') {
+        const t = state.tracks.find(tr => tr.id === id);
+        if (t) fitMapToTracks([t]);
+      }
+    });
+
+    // =========================================================================
+    // 6. POSITIONS- & FAHRTRICHTUNGS-LOGIK (GPS + Simulation)
+    // =========================================================================
+
+    function handlePositionUpdate({ lat, lng, speedMs, heading }) {
+      if (!map || !userMarker) return;
+
+      const speedKmh = speedMs != null && !isNaN(speedMs) ? Math.max(0, speedMs * 3.6) : 0;
+      document.getElementById('speed-value').textContent = Math.round(speedKmh);
+
+      // Richtung nur ab Schwellenwert aktualisieren (verhindert Ampel-Zittern)
+      if (speedKmh >= HEADING_SPEED_THRESHOLD_KMH && heading != null && !isNaN(heading)) {
+        state.lastValidHeading = heading;
+      } else if (state.lastPosition && speedKmh >= HEADING_SPEED_THRESHOLD_KMH) {
+        const dist = haversineMeters(state.lastPosition.lat, state.lastPosition.lng, lat, lng);
+        if (dist > 3) {
+          state.lastValidHeading = calculateBearing(state.lastPosition.lat, state.lastPosition.lng, lat, lng);
+        }
+      }
+
+      state.lastPosition = { lat, lng };
+      userMarker.setLngLat([lng, lat]).setRotation(state.lastValidHeading).addTo(map);
+
+      if (state.isFollowing) {
+        if (state.isTrackUp) {
+          map.easeTo({
+            center: [lng, lat],
+            bearing: state.lastValidHeading,
+            pitch: 45,
+            duration: 380,
+            easing: t => t
+          });
+        } else {
+          map.easeTo({
+            center: [lng, lat],
+            bearing: 0,
+            pitch: 0,
+            duration: 380
+          });
+        }
+      }
+    }
+
+    function startRealGPS() {
+      if (!('geolocation' in navigator)) {
+        updateStatus('Kein GPS verfügbar', 'bg-rose-500');
+        return;
+      }
+
+      updateStatus('Suche GPS…', 'bg-amber-500 animate-pulse');
+
+      state.gpsWatchId = navigator.geolocation.watchPosition(
+        pos => {
+          if (state.isSimulating) return;
+          updateStatus('GPS aktiv', 'bg-emerald-500');
+          handlePositionUpdate({
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            speedMs: pos.coords.speed,
+            heading: pos.coords.heading
+          });
+        },
+        () => {
+          if (state.isSimulating) return;
+          updateStatus('GPS inaktiv (Simulation nutzen)', 'bg-slate-400');
+        },
+        {
+          enableHighAccuracy: true,
+          maximumAge: 1000,
+          timeout: 10000
+        }
+      );
+    }
+
+    // =========================================================================
+    // 7. DEMO-GPX & FAHR-SIMULATION
+    // =========================================================================
+
+    const DEMO_GPX_1 = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="MotoGPX">
+  <trk>
+    <name>Schwarzwaldhochstraße B500 (Demo)</name>
+    <trkseg>
+      <trkpt lat="48.5985" lon="8.2035"></trkpt>
+      <trkpt lat="48.5962" lon="8.2082"></trkpt>
+      <trkpt lat="48.5931" lon="8.2118"></trkpt>
+      <trkpt lat="48.5895" lon="8.2102"></trkpt>
+      <trkpt lat="48.5858" lon="8.2055"></trkpt>
+      <trkpt lat="48.5820" lon="8.2040"></trkpt>
+      <trkpt lat="48.5784" lon="8.2078"></trkpt>
+      <trkpt lat="48.5752" lon="8.2135"></trkpt>
+      <trkpt lat="48.5718" lon="8.2182"></trkpt>
+      <trkpt lat="48.5675" lon="8.2195"></trkpt>
+      <trkpt lat="48.5632" lon="8.2160"></trkpt>
+      <trkpt lat="48.5598" lon="8.2112"></trkpt>
+      <trkpt lat="48.5560" lon="8.2148"></trkpt>
+      <trkpt lat="48.5535" lon="8.2215"></trkpt>
+    </trkseg>
+  </trk>
+</gpx>`;
+
+    const DEMO_GPX_2 = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="MotoGPX">
+  <trk>
+    <name>Abstecher Kurven-Schleife (Demo)</name>
+    <trkseg>
+      <trkpt lat="48.5895" lon="8.2102"></trkpt>
+      <trkpt lat="48.5880" lon="8.2185"></trkpt>
+      <trkpt lat="48.5842" lon="8.2255"></trkpt>
+      <trkpt lat="48.5795" lon="8.2290"></trkpt>
+      <trkpt lat="48.5745" lon="8.2265"></trkpt>
+      <trkpt lat="48.5718" lon="8.2182"></trkpt>
+    </trkseg>
+  </trk>
+</gpx>`;
+
+    function loadDemoTracks() {
+      try {
+        const t1 = addParsedTrack(parseGPX(DEMO_GPX_1, 'Demo 1.gpx'));
+        const t2 = addParsedTrack(parseGPX(DEMO_GPX_2, 'Demo 2.gpx'));
+        fitMapToTracks([t1, t2]);
+        showToast('2 Demo-GPX-Touren geladen', 'success');
+      } catch (err) {
+        showToast('Fehler beim Laden der Demo-Touren', 'warn');
+      }
+    }
+
+    function toggleSimulation() {
+      if (state.isSimulating) {
+        stopSimulation();
+        return;
+      }
+
+      if (state.tracks.length === 0) {
+        loadDemoTracks();
+      }
+
+      const activeTrack = state.tracks.find(t => t.visible) || state.tracks[0];
+      if (!activeTrack || activeTrack.coords.length < 2) {
+        showToast('Kein sichtbarer GPX-Track für die Simulation', 'warn');
+        return;
+      }
+
+      state.isSimulating = true;
+      state.isFollowing = true;
+      state.isTrackUp = true;
+      state.simTrackCoords = activeTrack.coords;
+      state.simSegmentIndex = 0;
+      state.simProgress = 0;
+
+      if (map && map.getZoom() < 14.5) {
+        map.easeTo({ zoom: 14.8, duration: 400 });
+      }
+
+      syncControlButtons();
+      updateSimulationButtonUI();
+      updateStatus('Simulation aktiv', 'bg-blue-500 animate-pulse');
+      showToast('Fahr-Simulation gestartet (Track-Up aktiv)', 'info');
+
+      const tickMs = 300;
+      const simSpeedKmh = 68;
+      const metersPerTick = (simSpeedKmh / 3.6) * (tickMs / 1000);
+
+      stepSimulation(0);
+
+      state.simTimer = setInterval(() => {
+        stepSimulation(metersPerTick);
+      }, tickMs);
+    }
+
+    function stepSimulation(stepMeters) {
+      const coords = state.simTrackCoords;
+      if (!coords || coords.length < 2) return;
+
+      let remaining = stepMeters;
+      while (remaining > 0) {
+        const p1 = coords[state.simSegmentIndex];
+        const p2 = coords[state.simSegmentIndex + 1];
+        if (!p2) {
+          state.simSegmentIndex = 0;
+          state.simProgress = 0;
+          break;
+        }
+
+        const segLen = haversineMeters(p1[1], p1[0], p2[1], p2[0]);
+        const distLeftInSeg = segLen * (1 - state.simProgress);
+
+        if (remaining < distLeftInSeg && segLen > 0) {
+          state.simProgress += remaining / segLen;
+          remaining = 0;
+        } else {
+          remaining -= distLeftInSeg;
+          state.simSegmentIndex += 1;
+          state.simProgress = 0;
+          if (state.simSegmentIndex >= coords.length - 1) {
+            state.simSegmentIndex = 0;
+            state.simProgress = 0;
+            break;
+          }
+        }
+      }
+
+      const a = coords[state.simSegmentIndex];
+      const b = coords[state.simSegmentIndex + 1] || coords[0];
+      const lng = a[0] + (b[0] - a[0]) * state.simProgress;
+      const lat = a[1] + (b[1] - a[1]) * state.simProgress;
+      const bearing = calculateBearing(a[1], a[0], b[1], b[0]);
+
+      handlePositionUpdate({
+        lat,
+        lng,
+        speedMs: 68 / 3.6,
+        heading: bearing
+      });
+    }
+
+    function stopSimulation() {
+      state.isSimulating = false;
+      if (state.simTimer) {
+        clearInterval(state.simTimer);
+        state.simTimer = null;
+      }
+      document.getElementById('speed-value').textContent = '0';
+      updateStatus('Simulation gestoppt', 'bg-slate-400');
+      updateSimulationButtonUI();
+    }
+
+    function updateSimulationButtonUI() {
+      const btn = document.getElementById('btn-simulate');
+      const label = document.getElementById('sim-label');
+      const icon = document.getElementById('sim-icon');
+      if (state.isSimulating) {
+        btn.classList.remove('bg-emerald-600', 'hover:bg-emerald-700');
+        btn.classList.add('bg-rose-600', 'hover:bg-rose-700');
+        label.textContent = 'Stoppen';
+        icon.innerHTML = `<rect x="5" y="5" width="10" height="10" rx="1.5" />`;
+      } else {
+        btn.classList.remove('bg-rose-600', 'hover:bg-rose-700');
+        btn.classList.add('bg-emerald-600', 'hover:bg-emerald-700');
+        label.textContent = 'Fahrt simulieren';
+        icon.innerHTML = `<path d="M6.3 2.841A1.5 1.5 0 004 4.11V15.89a1.5 1.5 0 002.3 1.269l9.344-5.89a1.5 1.5 0 000-2.538L6.3 2.84z" />`;
+      }
+    }
+
+    // =========================================================================
+    // 8. SCREEN WAKE LOCK (Display anlassen)
+    // =========================================================================
+
+    async function toggleWakeLock() {
+      const btn = document.getElementById('btn-wakelock');
+
+      if (state.wakeLock) {
+        try {
+          await state.wakeLock.release();
+          state.wakeLock = null;
+        } catch (_) {}
+        btn.classList.remove('bg-amber-400', 'text-slate-950', 'border-amber-500');
+        btn.classList.add('bg-white/95', 'text-slate-700', 'border-slate-200');
+        showToast('Display-Sperre wieder normal', 'info');
+        return;
+      }
+
+      if (!('wakeLock' in navigator)) {
+        showToast('Wake Lock wird in diesem Browser nicht unterstützt', 'warn');
+        return;
+      }
+
+      try {
+        state.wakeLock = await navigator.wakeLock.request('screen');
+        btn.classList.remove('bg-white/95', 'text-slate-700', 'border-slate-200');
+        btn.classList.add('bg-amber-400', 'text-slate-950', 'border-amber-500');
+        showToast('Display bleibt während der Fahrt an', 'success');
+
+        state.wakeLock.addEventListener('release', () => {
+          state.wakeLock = null;
+          btn.classList.remove('bg-amber-400', 'text-slate-950', 'border-amber-500');
+          btn.classList.add('bg-white/95', 'text-slate-700', 'border-slate-200');
+        });
+      } catch (err) {
+        showToast('Wake Lock erst über HTTPS (z. B. GitHub Pages) aktiv', 'warn');
+      }
+    }
+
+    // =========================================================================
+    // 9. UI-INTERAKTIONEN & BUTTON-STEUERUNG
+    // =========================================================================
+
+    function syncControlButtons() {
+      const btnOrient = document.getElementById('btn-orientation');
+      const btnFollow = document.getElementById('btn-follow');
+
+      if (state.isTrackUp) {
+        btnOrient.className = 'w-11 h-11 rounded-2xl bg-blue-600 text-white shadow-lg border border-blue-500 flex items-center justify-center hover:bg-blue-700 active:scale-95 transition';
+      } else {
+        btnOrient.className = 'w-11 h-11 rounded-2xl bg-white/95 text-slate-800 shadow-lg border border-slate-200 flex items-center justify-center hover:bg-slate-50 active:scale-95 transition';
+      }
+
+      if (state.isFollowing) {
+        btnFollow.className = 'w-11 h-11 rounded-2xl bg-slate-900 text-white shadow-lg border border-slate-700 flex items-center justify-center hover:bg-slate-800 active:scale-95 transition';
+      } else {
+        btnFollow.className = 'w-11 h-11 rounded-2xl bg-white/95 text-slate-800 shadow-lg border border-slate-200 flex items-center justify-center hover:bg-slate-50 active:scale-95 transition';
+      }
+    }
+
+    document.getElementById('btn-orientation').addEventListener('click', () => {
+      state.isTrackUp = !state.isTrackUp;
+      syncControlButtons();
+      if (!map) return;
+
+      if (state.isTrackUp) {
+        showToast('Ausrichtung: In Fahrtrichtung (Track-Up)', 'info');
+        if (state.lastPosition) {
+          state.isFollowing = true;
+          syncControlButtons();
+          map.easeTo({
+            center: [state.lastPosition.lng, state.lastPosition.lat],
+            bearing: state.lastValidHeading,
+            pitch: 45,
+            duration: 450
+          });
+        } else {
+          map.easeTo({ pitch: 45, duration: 450 });
+        }
+      } else {
+        showToast('Ausrichtung: Fest nach Norden', 'info');
+        map.easeTo({
+          bearing: 0,
+          pitch: 0,
+          duration: 450
+        });
+      }
+    });
+
+    document.getElementById('btn-follow').addEventListener('click', () => {
+      state.isFollowing = true;
+      syncControlButtons();
+      if (!map) return;
+
+      if (state.lastPosition) {
+        map.easeTo({
+          center: [state.lastPosition.lng, state.lastPosition.lat],
+          bearing: state.isTrackUp ? state.lastValidHeading : 0,
+          pitch: state.isTrackUp ? 45 : 0,
+          zoom: Math.max(map.getZoom(), 14.5),
+          duration: 450
+        });
+      } else {
+        showToast('Noch keine Position – starte GPS oder die Simulation', 'info');
+      }
+    });
+
+    // + und - Zoom-Tasten
+    document.getElementById('btn-zoom-in').addEventListener('click', () => {
+      if (!map) return;
+      map.zoomIn({ duration: 250 });
+    });
+
+    document.getElementById('btn-zoom-out').addEventListener('click', () => {
+      if (!map) return;
+      map.zoomOut({ duration: 250 });
+    });
+
+    document.getElementById('btn-style').addEventListener('click', () => {
+      if (!map) return;
+      state.currentStyleIndex = (state.currentStyleIndex + 1) % MAP_STYLES.length;
+      const nextStyle = MAP_STYLES[state.currentStyleIndex];
+      map.setStyle(nextStyle.style);
+      showToast(`Kartenstil: ${nextStyle.name}`, 'info');
+    });
+
+    document.getElementById('btn-wakelock').addEventListener('click', toggleWakeLock);
+
+    const gpxInput = document.getElementById('gpx-input');
+    document.getElementById('btn-upload-gpx').addEventListener('click', () => gpxInput.click());
+
+    gpxInput.addEventListener('change', async e => {
+      const files = Array.from(e.target.files || []);
+      if (files.length === 0) return;
+
+      const added = [];
+      for (const file of files) {
+        try {
+          const text = await file.text();
+          const parsed = parseGPX(text, file.name);
+          added.push(addParsedTrack(parsed));
+        } catch (err) {
+          showToast(`Fehler bei "${file.name}": ${err.message}`, 'warn');
+        }
+      }
+
+      if (added.length > 0) {
+        fitMapToTracks(added);
+        showToast(`${added.length} GPX-Datei${added.length > 1 ? 'en' : ''} geladen`, 'success');
+      }
+      gpxInput.value = '';
+    });
+
+    document.getElementById('btn-load-demo').addEventListener('click', loadDemoTracks);
+    document.getElementById('btn-simulate').addEventListener('click', toggleSimulation);
+
+    document.getElementById('btn-collapse-panel').addEventListener('click', () => {
+      state.panelCollapsed = !state.panelCollapsed;
+      const body = document.getElementById('gpx-panel-body');
+      const chevron = document.getElementById('chevron-icon');
+      body.classList.toggle('hidden', state.panelCollapsed);
+      chevron.classList.toggle('rotate-180', state.panelCollapsed);
+    });
+
+    // Initialisierung
+    syncControlButtons();
+    initMap();
+    startRealGPS();
+  </script>
+</body>
+</html>
